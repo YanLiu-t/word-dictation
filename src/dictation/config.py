@@ -17,6 +17,13 @@ def data_root() -> Path:
         return Path(sys.executable).resolve().parent
     return REPO_ROOT
 
+
+def asset_root() -> Path:
+    """只读资源目录：打包后在 _internal（sys._MEIPASS），源码运行时是仓库根。"""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return REPO_ROOT
+
 DEFAULTS = {
     "voices": {
         "en": {"voice": "en-US-AriaNeural", "rate": "-15%"},

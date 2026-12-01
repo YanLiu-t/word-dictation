@@ -15,7 +15,7 @@ from .batch import Batch
 
 def load_prompt() -> str:
     """从 prompts/extract.md 里取出 Prompt 正文。"""
-    md = config.REPO_ROOT / "prompts" / "extract.md"
+    md = config.asset_root() / "prompts" / "extract.md"
     if not md.is_file():
         raise RuntimeError(f"找不到识别 Prompt：{md}")
     text = md.read_text(encoding="utf-8")

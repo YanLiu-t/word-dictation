@@ -17,6 +17,10 @@ python -m PyInstaller --noconfirm --clean --onedir --console `
     --collect-all streamlit `
     packaging\launcher.py
 
+# 测试时 exe 会在旁边生成 .env 和 批次，绝不能被一起打包发出去
+Remove-Item "dist\word-dictation\.env", "dist\word-dictation\config.json",
+    "dist\word-dictation\批次" -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host ""
 Write-Host "Done: dist\word-dictation\word-dictation.exe"
 Write-Host "Zip the whole dist\word-dictation folder and upload it to GitHub Releases."
