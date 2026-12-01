@@ -15,9 +15,13 @@ from .batch import Batch
 
 def load_prompt() -> str:
     """从 prompts/extract.md 里取出 Prompt 正文。"""
-    md = config.asset_root() / "prompts" / "extract.md"
-    if not md.is_file():
-        raise RuntimeError(f"找不到识别 Prompt：{md}")
+    candidates = [
+        config.asset_root() / "prompts" / "extract.md",
+        Path(sys.executable).resolve().parent / "_internal" / "prompts" / "extract.md",
+    ]
+    md = next((p for p in candidates if p.is_file()), None)
+    if md is None:
+        raise RuntimeError(f"找不到识别 Prompt：{candidates[0]}")
     text = md.read_text(encoding="utf-8")
     marker = "```text"
     start = text.find(marker)
