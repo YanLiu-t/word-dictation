@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-COLUMNS = ["seq", "word", "meaning", "note", "status", "source"]
+COLUMNS = ["seq", "word", "meaning", "note", "status", "source", "star"]
 
 OK = "ok"
 REVIEW = "review"
@@ -23,9 +23,11 @@ class Row:
     note: str = ""
     status: str = OK
     source: str = ""
+    star: bool = False
 
     def to_line(self) -> str:
-        cells = [str(self.seq), self.word, self.meaning, self.note, self.status, self.source]
+        cells = [str(self.seq), self.word, self.meaning, self.note, self.status, self.source,
+                 "1" if self.star else ""]
         return "\t".join(c.replace("\t", " ").replace("\n", " ") for c in cells)
 
     @property
@@ -63,6 +65,7 @@ def read(path: Path) -> list[Row]:
                 note=cells[3].strip(),
                 status=(cells[4].strip() or OK),
                 source=cells[5].strip(),
+                star=cells[6].strip().lower() in {"1", "true", "*", "yes", "y"},
             )
         )
     return rows

@@ -321,7 +321,7 @@ def _dedupe_items(items: list[dict]) -> list[dict]:
 
 
 def _recognize(image: Path, prompt: str, provider: str, key: str,
-               models: list[str], depth: int = 0) -> list[dict]:
+               models: list[str], depth: int = 0, log=None) -> list[dict]:
     """对一张图（或一个分块）调用模型；输出被截断时二分该块再识别。"""
     last_err = ""
     for model in models:
@@ -330,11 +330,13 @@ def _recognize(image: Path, prompt: str, provider: str, key: str,
                 reply = CALLERS[provider](image, prompt, key, model)
                 data = parse_json(reply)
                 if data.get("truncated") and depth < 2:
+                    if log:
+                        log("输出被截断，正在把这一块再切开识别…")
                     print(f"      超出长度限制，二分该块…", flush=True)
                     halves = _slice_tiles(image, 2, 0.05, image.parent / "split")
                     items: list[dict] = []
                     for half in halves:
-                        items += _recognize(half, prompt, provider, key, models, depth + 1)
+                        items += _recognize(half, prompt, provider, key, models, depth + 1, log)
                     return _dedupe_items(items)
                 return data.get("items") or []
             except Exception as exc:
@@ -342,7 +344,11 @@ def _recognize(image: Path, prompt: str, provider: str, key: str,
                 # 模型代号不存在时直接换下一个，不必重试
                 if "model" in last_err.lower() and ("not" in last_err.lower() or "exist" in last_err.lower()):
                     break
-                time.sleep(2 + attempt * 3)
+                wait = 2 + attempt * 3
+                if attempt < 2:
+                    if log:
+                        log(f"请求没成功，{wait} 秒后重试（第 {attempt + 1}/3 次）…")
+                    time.sleep(wait)
         else:
             continue
         break
@@ -383,7 +389,10 @@ def _cross_check(primary: list[dict], secondary: list[dict]) -> list[dict]:
 
 def extract(batch: Batch, provider: str, prompt: str, cfg: dict,
             only_missing: bool = True, model: str | None = None,
-            cross: bool | None = None) -> list[Path]:
+            cross: bool | None = None, log=None) -> list[Path]:
+    def tell(line: str) -> None:
+        if log:
+            log(line)
     if provider not in CALLERS:
         raise RuntimeError(f"不支持的识别服务：{provider}（可选 {' / '.join(CALLERS)}）")
     key = config.api_key(provider)
@@ -415,14 +424,16 @@ def extract(batch: Batch, provider: str, prompt: str, cfg: dict,
     print("  模型：" + " → ".join(models)
           + (f"　复核：{secondary}" if cross and secondary else ""), flush=True)
 
-    for image in images:
+    for page_index, image in enumerate(images, 1):
         page = page_no(image)
         target = batch.ocr_dir / f"p{page:02d}.json"
         if only_missing and target.is_file():
             print(f"  跳过 p{page:02d}（已存在）")
+            tell(f"第 {page_index}/{len(images)} 页已有识别结果，跳过")
             saved.append(target)
             continue
 
+        tell(f"第 {page_index}/{len(images)} 页，正在识别…")
         print(f"  识别 {image.name} → {target.name}" + (f"（分 {tiles} 块）" if tiles > 1 else ""), flush=True)
         source = image
         if ocr_cfg.get("preprocess", True):
@@ -431,22 +442,24 @@ def extract(batch: Batch, provider: str, prompt: str, cfg: dict,
             parts = _slice_tiles(source, tiles, overlap, batch.cache_dir / "tiles")
             collected: list[dict] = []
             for index, tile in enumerate(parts, 1):
+                tell(f"第 {page_index}/{len(images)} 页，正在识别第 {index}/{tiles} 块…")
                 hint = prompt + (
                     f"\n\n补充要求：这张图是同一页的第 {index}/{tiles} 部分（从上到下切分）。"
                     "只转录本图中完整出现的词条，按从上到下顺序排列，seq 从 1 开始编号。"
                     "被切断的半个词条不要输出。"
                 )
-                items = _recognize(tile, hint, provider, key, models)
+                items = _recognize(tile, hint, provider, key, models, log=log)
                 print(f"    第 {index}/{tiles} 块：{len(items)} 条", flush=True)
                 collected += items
             items = _dedupe_items(collected)
         else:
-            items = _recognize(source, prompt, provider, key, models)
+            items = _recognize(source, prompt, provider, key, models, log=log)
 
         if cross and secondary:
+            tell(f"第 {page_index}/{len(images)} 页识别完，正在用第二个模型复核…")
             print(f"    第二遍复核（{secondary}）…", flush=True)
             try:
-                second = _recognize(source, prompt, provider, key, [secondary])
+                second = _recognize(source, prompt, provider, key, [secondary], log=log)
                 items = _dedupe_items(_cross_check(items, second))
                 extra = sum(1 for it in items if it.get("cross_check") == "secondary_only")
                 print(f"    两遍比对：{len(items)} 条，其中 {extra} 条仅第二遍识别到（待核对）", flush=True)

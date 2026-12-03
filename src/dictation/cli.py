@@ -93,6 +93,18 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def _parse_seq(text: str | None) -> tuple[int, int] | None:
+    if not text:
+        return None
+    low, _, high = text.partition("-")
+    try:
+        a = int(low)
+        b = int(high) if high else a
+    except ValueError:
+        raise RuntimeError(f"序号范围写法不对：{text}（示例：1-50）")
+    return (min(a, b), max(a, b))
+
+
 def cmd_build(args) -> int:
     batch = Batch(args.batch)
     if not batch.wordlist_path.is_file():
@@ -100,7 +112,10 @@ def cmd_build(args) -> int:
     cfg = config.load(batch.root)
     if args.backend != "edge":
         raise RuntimeError("当前版本仅支持 edge 后端；离线 piper 后端在后续版本提供")
-    info = build.run(batch, cfg, name=args.name, rounds=args.rounds, speed=args.speed)
+    pages = [p.strip() for p in args.pages.split(",") if p.strip()] if args.pages else None
+    info = build.run(batch, cfg, name=args.name, rounds=args.rounds, speed=args.speed,
+                     mode=args.mode, shuffle=args.shuffle, star_only=args.star_only,
+                     pages=pages, seq_range=_parse_seq(args.seq))
     print(f"完成，朗读 {info['count']} 个词，耗时 {info['seconds']:.1f} 秒（{info['speed']:g}×）")
     for label, detail in info["outputs"]:
         print(f"  {label}：{detail}")
@@ -207,6 +222,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="读几遍；不填则同时生成读一遍和读两遍")
     p.add_argument("--speed", type=float, default=1.0,
                    help="语速倍数，1.0 正常，1.5 快，0.5 慢")
+    p.add_argument("--mode", default="en_zh", choices=["en_zh", "en_only", "zh_en"],
+                   help="听写方式：en_zh 英文→中文；en_only 只读英文；zh_en 中文→英文")
+    p.add_argument("--shuffle", action="store_true", help="打乱词序")
+    p.add_argument("--star-only", action="store_true", help="只合成词表里打了星标的词")
+    p.add_argument("--pages", default=None, help="只合成某些页，如 p02,p03")
+    p.add_argument("--seq", default=None, help="只合成某个序号区间，如 1-50")
     p.add_argument("--backend", default="edge", choices=["edge"], help="语音后端")
     p.set_defaults(func=cmd_build)
 

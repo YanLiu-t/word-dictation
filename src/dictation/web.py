@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import time
 from pathlib import Path
 
 _SRC = Path(__file__).resolve().parents[1]
@@ -58,6 +60,17 @@ def save_key(provider: str, value: str) -> Path:
     env_path.write_text("\n".join(out).strip() + "\n", encoding="utf-8")
     os.environ[env_name] = value
     return env_path
+
+
+def backup_wordlist(path: Path) -> None:
+    """保存前留一份备份，只保留最近 10 份。"""
+    if not path.is_file():
+        return
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    shutil.copy2(path, path.with_name(f"{path.stem}.{stamp}.bak.tsv"))
+    olds = sorted(path.parent.glob(f"{path.stem}.*.bak.tsv"))
+    for old in olds[:-10]:
+        old.unlink(missing_ok=True)
 
 
 def render_sidebar() -> str:
@@ -147,6 +160,11 @@ def main() -> None:
         if start and files:
             batch = Batch(work_root / batch_name)
             status = st.status("正在认，别急…", expanded=True)
+
+            def log(line: str) -> None:
+                status.update(label=line)
+                status.write(line)
+
             try:
                 status.write(f"保存 {len(files)} 张照片")
                 save_uploads(batch, files)
@@ -154,7 +172,7 @@ def main() -> None:
                 if provider != "manual":
                     status.write(f"交给 {PROVIDERS[provider]['name']} 认字")
                     ocr.extract(batch, provider, load_prompt(), config.load(batch.root),
-                                only_missing=False)
+                                only_missing=False, log=log)
                 else:
                     status.write("手动模式：跳过识别，直接读 ocr/ 里已有的 JSON")
 
@@ -191,52 +209,61 @@ def main() -> None:
 
     rows = wordlist.read(batch.wordlist_path)
     st.subheader("② 看一眼词表")
-    st.caption("只有 ok 会读出来。改完先点保存，再去合成。")
+    st.caption("只有 ok 会读出来。改完先点保存，再去合成。星标列用来挑重点词。")
 
-    df = pd.DataFrame(
-        [
-            {
-                "序号": r.seq,
-                "单词": r.word,
-                "释义": r.meaning,
-                "状态": r.status,
-                "备注": r.note,
-                "来源": r.source,
-            }
-            for r in rows
-        ]
-    )
-    edited = st.data_editor(
-        df,
-        hide_index=True,
-        disabled=["序号", "备注", "来源"],
-        column_config={
-            "状态": st.column_config.SelectboxColumn(
-                "状态", options=["ok", "review", "dup", "skip"], required=True
-            ),
-            "单词": st.column_config.TextColumn("单词", width="medium"),
-            "释义": st.column_config.TextColumn("释义", width="large"),
-        },
-        key=f"editor_{batch.name}_{len(rows)}",
-    )
+    review_count = sum(1 for r in rows if r.status == "review")
+    only_review = st.toggle(f"只看待核对（还剩 {review_count} 条）", value=bool(review_count),
+                            key=f"only_review_{batch.name}")
+    view_rows = [r for r in rows if r.status == "review"] if only_review else rows
 
-    col1, col2, col3 = st.columns([1, 1, 3])
-    if col1.button("保存修改"):
-        new_rows = [
-            wordlist.Row(
-                seq=int(rec["序号"]),
-                word=str(rec["单词"]).strip(),
-                meaning=str(rec["释义"]).strip(),
-                note=str(rec["备注"] or ""),
-                status=str(rec["状态"]),
-                source=str(rec["来源"] or ""),
-            )
-            for rec in edited.to_dict("records")
-        ]
-        wordlist.write(batch.wordlist_path, new_rows)
-        st.success(f"存好了，{len(new_rows)} 条")
+    if view_rows:
+        df = pd.DataFrame(
+            [
+                {
+                    "序号": r.seq,
+                    "星标": r.star,
+                    "单词": r.word,
+                    "释义": r.meaning,
+                    "状态": r.status,
+                    "备注": r.note,
+                    "来源": r.source,
+                }
+                for r in view_rows
+            ]
+        )
+        edited = st.data_editor(
+            df,
+            hide_index=True,
+            disabled=["序号", "备注", "来源"],
+            column_config={
+                "星标": st.column_config.CheckboxColumn("星标", width="small"),
+                "状态": st.column_config.SelectboxColumn(
+                    "状态", options=["ok", "review", "dup", "skip"], required=True
+                ),
+                "单词": st.column_config.TextColumn("单词", width="medium"),
+                "释义": st.column_config.TextColumn("释义", width="large"),
+            },
+            key=f"editor_{batch.name}_{only_review}_{len(view_rows)}",
+        )
 
-    if col2.button("释义反查"):
+        if st.button("保存修改"):
+            by_seq = {r.seq: r for r in rows}
+            for rec in edited.to_dict("records"):
+                target = by_seq.get(int(rec["序号"]))
+                if target is None:
+                    continue
+                target.word = str(rec["单词"]).strip()
+                target.meaning = str(rec["释义"]).strip()
+                target.status = str(rec["状态"])
+                target.star = bool(rec["星标"])
+            backup_wordlist(batch.wordlist_path)
+            wordlist.write(batch.wordlist_path, rows)
+            st.toast(f"存好了，{len(rows)} 条（旧版本已备份）")
+            st.rerun()
+    else:
+        st.info("没有待核对的词了，取消上面的开关可以看全部。")
+
+    if st.button("释义反查"):
         if provider == "manual":
             st.warning("手动模式没配识别服务，反查用不了")
         else:
@@ -251,25 +278,94 @@ def main() -> None:
     st.caption(f"这次会读 {ok_count} 个词。文件夹：{batch.root}")
 
     st.subheader("③ 出音频")
-    c1, c2 = st.columns(2)
-    rounds = c1.selectbox(
-        "读几遍",
-        options=[1, 2, 3],
-        index=1,
-        format_func=lambda n: {1: "一遍（词 → 义）", 2: "两遍（词 → 义 → 词 → 义）",
-                               3: "三遍（词义重复三次）"}[n],
+    cfg = config.load(batch.root)
+    base_gaps = cfg.get("gaps_ms", {})
+
+    mode = st.radio(
+        "听写方式",
+        options=list(builder.MODES),
+        format_func=lambda k: builder.MODES[k],
+        horizontal=True,
+        index=0,
     )
+    if mode == "en_only":
+        st.caption("只读英文：读一遍，留时间写，再读一遍。")
+    elif mode == "zh_en":
+        st.caption("中文 → 英文：读中文，留时间写，再报英文答案。")
+    shuffle = st.checkbox("打乱顺序", value=False)
+
+    c1, c2 = st.columns(2)
+    rounds = c1.selectbox("每个词读几遍", options=[1, 2, 3], index=1,
+                          format_func=lambda n: f"{n} 遍")
     speed = c2.selectbox(
         "语速",
         options=[1.0, 1.5, 0.5],
         index=0,
         format_func=lambda v: {1.0: "正常 1.0×", 1.5: "快 1.5×", 0.5: "慢 0.5×"}[v],
     )
-    if st.button("开始合成", type="primary"):
+
+    with st.expander("停顿设置（不打开就用默认）", expanded=False):
+        preset = st.radio("档位", ["紧凑", "标准", "宽松"], index=1, horizontal=True)
+        manual_gap = st.checkbox("手动调毫秒")
+        if manual_gap:
+            word_gap = st.slider("词与词之间", 300, 3000, int(base_gaps.get("word", 900)), 50)
+            en_zh_gap = st.slider("英文与中文之间", 100, 1500, int(base_gaps.get("en_zh", 200)), 50)
+            round_gap = st.slider("每轮之间", 200, 2000,
+                                  int(base_gaps.get("between_rounds", 450)), 50)
+            gaps_override = {"word": word_gap, "en_zh": en_zh_gap, "between_rounds": round_gap}
+        else:
+            factor = {"紧凑": 0.6, "标准": 1.0, "宽松": 1.5}[preset]
+            if abs(factor - 1.0) < 1e-6:
+                gaps_override = None
+            else:
+                gaps_override = {
+                    "word": int(int(base_gaps.get("word", 900)) * factor),
+                    "en_zh": int(int(base_gaps.get("en_zh", 200)) * factor),
+                    "between_rounds": int(int(base_gaps.get("between_rounds", 450)) * factor),
+                }
+
+    ok_rows = [r for r in rows if r.in_audio]
+    star_count = sum(1 for r in ok_rows if r.star)
+    page_options = sorted({r.source for r in ok_rows if r.source})
+    scope_opts = ["全部", "只看星标"]
+    if page_options:
+        scope_opts.append("按页")
+    scope_opts.append("按序号区间")
+    scope = st.selectbox("合成范围", scope_opts, index=0,
+                         format_func=lambda s: {"全部": f"全部 {len(ok_rows)} 个词",
+                                                "只看星标": f"只看星标 {star_count} 个词",
+                                                "按页": "只合成某一页",
+                                                "按序号区间": "按序号区间"}[s])
+
+    picked = ok_rows
+    page_pick = None
+    seq_low = seq_high = None
+    if scope == "只看星标":
+        picked = [r for r in ok_rows if r.star]
+    elif scope == "按页":
+        page_pick = st.selectbox("哪一页", page_options)
+        picked = [r for r in ok_rows if r.source == page_pick]
+    elif scope == "按序号区间":
+        a, b = st.columns(2)
+        seq_low = a.number_input("从", min_value=1, value=1, step=1)
+        seq_high = b.number_input("到", min_value=1, value=max((r.seq for r in ok_rows), default=1), step=1)
+        if seq_low > seq_high:
+            seq_low, seq_high = seq_high, seq_low
+        picked = [r for r in ok_rows if seq_low <= r.seq <= seq_high]
+
+    st.caption(f"这次会合成 {len(picked)} 个词。")
+
+    if st.button("开始合成", type="primary", disabled=not picked):
         with st.spinner("第一次会慢一点，之后就快了"):
             try:
-                info = builder.run(batch, config.load(batch.root), name=batch.name,
-                                   quiet=True, rounds=rounds, speed=speed)
+                info = builder.run(
+                    batch, cfg, name=batch.name, quiet=True, rounds=rounds, speed=speed,
+                    mode=mode, shuffle=shuffle,
+                    star_only=(scope == "只看星标"),
+                    pages=[page_pick] if page_pick else None,
+                    seq_range=(int(seq_low), int(seq_high)) if scope == "按序号区间" else None,
+                    gaps_ms=gaps_override,
+                )
                 st.session_state["built"] = info
                 st.session_state["batch"] = str(batch.root)
             except Exception as exc:
